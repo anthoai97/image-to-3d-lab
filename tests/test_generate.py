@@ -2,6 +2,7 @@ import json
 import struct
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -103,6 +104,75 @@ def test_cli_defaults_sampling_guidance_and_seed(monkeypatch):
     assert args.seed == DEFAULT_SEED
 
 
+def test_cli_high_quality_preset_raises_detail_settings(monkeypatch):
+    args = _parse_cli(monkeypatch, ["generate.py", "--quality", "high"])
+
+    assert args.steps == 30
+    assert args.num_gaussians == 262_144
+    assert args.mesh_resolution == 224
+    assert args.taubin == 6
+    assert args.mesh_smooth == 0.45
+    assert args.mesh_color_smooth == 0.2
+
+
+def test_cli_origin_shortcut_matches_upstream_splat_export(monkeypatch):
+    args = _parse_cli(monkeypatch, ["generate.py", "--origin"])
+
+    assert args.quality == "origin"
+    assert args.output_format == "splats"
+    assert args.steps == 20
+    assert args.num_gaussians == 262_144
+
+
+def test_cli_explicit_detail_options_override_quality_preset(monkeypatch):
+    args = _parse_cli(
+        monkeypatch,
+        [
+            "generate.py",
+            "--quality",
+            "high",
+            "--num-gaussians",
+            "65536",
+            "--mesh-resolution",
+            "192",
+            "--taubin",
+            "12",
+        ],
+    )
+
+    assert args.steps == 30
+    assert args.num_gaussians == 65_536
+    assert args.mesh_resolution == 192
+    assert args.taubin == 12
+
+
+def test_pick_device_auto_selects_cuda_when_available(monkeypatch):
+    from triposplat_glb.devices import pick_device
+
+    monkeypatch.setitem(sys.modules, "torch", _fake_torch(cuda_available=True, cuda_version="12.8"))
+
+    assert pick_device("auto") == "cuda"
+
+
+def test_pick_device_auto_falls_back_to_cpu_when_cuda_unavailable(monkeypatch):
+    from triposplat_glb.devices import pick_device
+
+    monkeypatch.setitem(sys.modules, "torch", _fake_torch(cuda_available=False, cuda_version=None))
+
+    assert pick_device("auto") == "cpu"
+
+
+def test_pick_device_rejects_explicit_cuda_when_unavailable(monkeypatch):
+    from triposplat_glb.devices import pick_device
+
+    monkeypatch.setitem(sys.modules, "torch", _fake_torch(cuda_available=False, cuda_version=None))
+
+    with pytest.raises(SystemExit) as raised:
+        pick_device("cuda")
+
+    assert "CPU-only" in str(raised.value)
+
+
 def test_cli_rejects_reduced_latent_tokens_without_smoke(monkeypatch):
     from triposplat_glb import cli
 
@@ -152,6 +222,27 @@ def test_cli_saves_preprocessed_image_sidecar():
     source = (ROOT / "triposplat_glb" / "cli.py").read_text(encoding="utf-8")
 
     assert "save_preprocessed_image(prepared, output)" in source
+
+
+def test_cli_saves_splat_sidecars_before_glb_conversion():
+    source = (ROOT / "triposplat_glb" / "cli.py").read_text(encoding="utf-8")
+
+    assert source.index("save_splat_sidecars(gaussian, output)") < source.index("gaussian_to_glb(")
+
+
+def test_cli_can_skip_glb_conversion_for_splat_output():
+    source = (ROOT / "triposplat_glb" / "cli.py").read_text(encoding="utf-8")
+
+    assert 'args.output_format in ("glb", "both")' in source
+    assert "Skipped GLB conversion" in source
+
+
+def test_cli_passes_mesh_quality_settings_to_exporter():
+    source = (ROOT / "triposplat_glb" / "cli.py").read_text(encoding="utf-8")
+
+    assert "mesh_smooth=args.mesh_smooth" in source
+    assert "color_sharpen=args.color_sharpen" in source
+    assert "scale_floor_frac=args.scale_floor_frac" in source
 
 
 def test_pipeline_uses_guidance_scale_argument():
@@ -204,6 +295,18 @@ def test_finalize_glb_material_adds_non_metallic_material(tmp_path):
     assert updated["meshes"][0]["primitives"][0]["material"] == 0
 
 
+def test_save_splat_sidecars_creates_output_parent(tmp_path):
+    from triposplat_glb import mesh
+
+    gaussian = _FakeGaussian()
+    output = tmp_path / "nested" / "sofa.glb"
+
+    mesh.save_splat_sidecars(gaussian, output)
+
+    assert (tmp_path / "nested" / "sofa.ply").read_bytes() == b"ply"
+    assert (tmp_path / "nested" / "sofa.splat").read_bytes() == b"splat"
+
+
 def _minimal_glb(doc: dict) -> bytes:
     json_bytes = json.dumps(doc, separators=(",", ":")).encode("utf-8")
     json_bytes += b" " * (-len(json_bytes) % 4)
@@ -225,3 +328,18 @@ def _parse_cli(monkeypatch, argv=None):
 
     monkeypatch.setattr(sys, "argv", argv or ["generate.py"])
     return cli.parse_args()
+
+
+def _fake_torch(cuda_available: bool, cuda_version: str | None):
+    return SimpleNamespace(
+        cuda=SimpleNamespace(is_available=lambda: cuda_available),
+        version=SimpleNamespace(cuda=cuda_version),
+    )
+
+
+class _FakeGaussian:
+    def save_ply(self, path):
+        Path(path).write_bytes(b"ply")
+
+    def save_splat(self, path):
+        Path(path).write_bytes(b"splat")

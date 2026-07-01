@@ -50,7 +50,7 @@ def run_triposplat(pipe, image: Path, args: Namespace):
         guidance_scale=args.guidance_scale,
         shift=FLOW_SHIFT,
         generator=generator,
-        show_progress=False,
+        show_progress=True,
         callback=progress,
     )
     empty_device_cache(device)

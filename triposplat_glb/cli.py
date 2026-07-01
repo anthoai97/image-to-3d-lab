@@ -17,13 +17,11 @@ from .paths import (
 from .pipeline import build_pipeline, run_triposplat
 from .settings import (
     DEFAULT_GUIDANCE_SCALE,
-    DEFAULT_MESH_RESOLUTION,
-    DEFAULT_NUM_GAUSSIANS,
+    DEFAULT_QUALITY,
     DEFAULT_SEED,
-    DEFAULT_STEPS,
-    DEFAULT_TAUBIN,
     QUALITY_CANVAS_SIZE,
     QUALITY_LATENT_TOKENS,
+    QUALITY_PRESETS,
 )
 
 
@@ -41,7 +39,7 @@ def parse_args() -> argparse.Namespace:
         "-o",
         "--output",
         type=Path,
-        help="Output .glb path. Defaults to outputs/<input-stem>.glb.",
+        help="Output .glb path or sidecar base path. Defaults to outputs/<input-stem>.glb.",
     )
     parser.add_argument(
         "--weights-dir",
@@ -61,7 +59,24 @@ def parse_args() -> argparse.Namespace:
         choices=("auto", "cuda", "cpu", "mps"),
         help="Device for splat-to-mesh conversion. auto follows --device when possible.",
     )
-    parser.add_argument("--steps", type=int, default=DEFAULT_STEPS, help="Euler flow sampling steps.")
+    parser.add_argument(
+        "--quality",
+        default=DEFAULT_QUALITY,
+        choices=tuple(QUALITY_PRESETS),
+        help="Quality preset. high/ultra increase splats and mesh detail at higher VRAM/runtime cost.",
+    )
+    parser.add_argument(
+        "--origin",
+        action="store_true",
+        help="Match upstream TripoSplat example: save 262144-gaussian .ply/.splat and skip GLB meshing.",
+    )
+    parser.add_argument(
+        "--output-format",
+        default="glb",
+        choices=("glb", "splats", "both"),
+        help="Export GLB mesh, upstream-style splat sidecars, or both.",
+    )
+    parser.add_argument("--steps", type=int, default=None, help="Euler flow sampling steps.")
     parser.add_argument(
         "--guidance-scale",
         type=float,
@@ -71,13 +86,13 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--num-gaussians",
         type=int,
-        default=DEFAULT_NUM_GAUSSIANS,
+        default=None,
         help="Target splat count. Valid range: 32768 to 262144.",
     )
     parser.add_argument(
         "--mesh-resolution",
         type=int,
-        default=DEFAULT_MESH_RESOLUTION,
+        default=None,
         help="Surface Nets density grid resolution. Try 160, 192, or 224.",
     )
     parser.add_argument(
@@ -96,13 +111,55 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--taubin",
         type=int,
-        default=DEFAULT_TAUBIN,
+        default=None,
         help="Taubin smoothing iterations during reconstruction.",
+    )
+    parser.add_argument(
+        "--mesh-smooth",
+        type=float,
+        default=None,
+        help="Density blur sigma before meshing. Lower preserves detail; higher fills crevasses.",
+    )
+    parser.add_argument(
+        "--mesh-color-smooth",
+        type=float,
+        default=None,
+        help="Color-volume blur sigma. Use lower than --mesh-smooth for crisper texture.",
+    )
+    parser.add_argument(
+        "--color-sharpen",
+        type=float,
+        default=None,
+        help="Color weighting exponent during splat rasterization.",
+    )
+    parser.add_argument(
+        "--scale-floor-frac",
+        type=float,
+        default=None,
+        help="Minimum gaussian footprint as a fraction of median splat spacing.",
+    )
+    parser.add_argument(
+        "--min-opacity",
+        type=float,
+        default=None,
+        help="Drop splats below this opacity before meshing.",
+    )
+    parser.add_argument(
+        "--level-bias",
+        type=float,
+        default=None,
+        help="Iso-surface level multiplier. Lower can recover thin/weak geometry.",
+    )
+    parser.add_argument(
+        "--mesh-kernel",
+        type=int,
+        default=None,
+        help="Maximum gaussian raster kernel radius in voxels.",
     )
     parser.add_argument(
         "--save-splats",
         action="store_true",
-        help="Also write .ply and .splat sidecars next to the GLB.",
+        help="Write .ply and .splat debug sidecars before GLB conversion.",
     )
     parser.add_argument(
         "--smoke",
@@ -114,7 +171,12 @@ def parse_args() -> argparse.Namespace:
         action="store_true",
         help="Fail instead of downloading missing weight files.",
     )
-    return parser.parse_args()
+    args = parser.parse_args()
+    if args.origin:
+        args.quality = "origin"
+        args.output_format = "splats"
+    apply_quality_preset(args)
+    return args
 
 
 def main() -> None:
@@ -126,14 +188,31 @@ def main() -> None:
     start = time.time()
     weights_dir = ensure_weights(args.weights_dir, no_download=args.no_download)
     device = pick_device(args.device)
-    mesh_device = pick_mesh_device(args.mesh_device, device)
+    mesh_device = pick_mesh_device(args.mesh_device, device) if args.output_format in ("glb", "both") else "cpu"
     pipe = build_pipeline(weights_dir, device)
     gaussian, prepared, _seed = run_triposplat(pipe, image, args)
     save_preprocessed_image(prepared, output)
-    gaussian_to_glb(gaussian, output, args.mesh_resolution, args.taubin, mesh_device)
-
-    if args.save_splats:
+    write_splats = args.save_splats or args.output_format in ("splats", "both")
+    if write_splats:
         save_splat_sidecars(gaussian, output)
+
+    if args.output_format in ("glb", "both"):
+        gaussian_to_glb(
+            gaussian,
+            output,
+            args.mesh_resolution,
+            args.taubin,
+            mesh_device,
+            mesh_smooth=args.mesh_smooth,
+            mesh_color_smooth=args.mesh_color_smooth,
+            color_sharpen=args.color_sharpen,
+            scale_floor_frac=args.scale_floor_frac,
+            min_opacity=args.min_opacity,
+            level_bias=args.level_bias,
+            mesh_kernel=args.mesh_kernel,
+        )
+    else:
+        log("Skipped GLB conversion; use a Gaussian splat viewer for the .ply/.splat output.")
 
     log(f"Done in {time.time() - start:.1f}s: {output}")
 
@@ -151,6 +230,14 @@ def validate_generation_settings(args: argparse.Namespace) -> None:
     if smoke_only_changes:
         changed = ", ".join(smoke_only_changes)
         raise SystemExit(f"{changed} changed from quality defaults; pass --smoke if you knowingly want a debug run.")
+
+
+def apply_quality_preset(args: argparse.Namespace) -> argparse.Namespace:
+    preset = QUALITY_PRESETS[args.quality]
+    for name, value in preset.items():
+        if getattr(args, name) is None:
+            setattr(args, name, value)
+    return args
 
 
 def save_preprocessed_image(prepared, output: Path) -> Path:

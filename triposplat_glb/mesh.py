@@ -7,7 +7,21 @@ from pathlib import Path
 from .console import log
 
 
-def gaussian_to_glb(gaussian, output_path: Path, resolution: int, taubin: int, device: str) -> None:
+def gaussian_to_glb(
+    gaussian,
+    output_path: Path,
+    resolution: int,
+    taubin: int,
+    device: str,
+    *,
+    mesh_smooth: float = 0.7,
+    mesh_color_smooth: float | None = None,
+    color_sharpen: float = 2.0,
+    scale_floor_frac: float = 0.9,
+    min_opacity: float = 0.02,
+    level_bias: float = 0.4,
+    mesh_kernel: int = 5,
+) -> None:
     import numpy as np
     import torch
     import trimesh
@@ -32,11 +46,20 @@ def gaussian_to_glb(gaussian, output_path: Path, resolution: int, taubin: int, d
             rgb.to(d),
             resolution=resolution,
             device=d,
+            kernel=mesh_kernel,
+            level_bias=level_bias,
+            min_opacity=min_opacity,
+            color_sharpen=color_sharpen,
             taubin=taubin,
-            vol_smooth=0.7,
+            scale_floor_frac=scale_floor_frac,
+            vol_smooth=mesh_smooth,
+            vol_smooth_color=mesh_color_smooth,
         )
 
-    log(f"Reconstructing mesh on {device} (resolution={resolution})")
+    log(
+        f"Reconstructing mesh on {device} "
+        f"(resolution={resolution}, smooth={mesh_smooth}, taubin={taubin})"
+    )
     try:
         result = reconstruct(device)
     except torch.cuda.OutOfMemoryError:
@@ -109,7 +132,8 @@ def finalize_glb_material(path: Path) -> None:
 def save_splat_sidecars(gaussian, output_path: Path) -> None:
     ply_path = output_path.with_suffix(".ply")
     splat_path = output_path.with_suffix(".splat")
-    log(f"Writing {ply_path.name} and {splat_path.name}")
+    ply_path.parent.mkdir(parents=True, exist_ok=True)
+    log(f"Writing debug splats: {ply_path.name} and {splat_path.name}")
     gaussian.save_ply(str(ply_path))
     gaussian.save_splat(str(splat_path))
 
