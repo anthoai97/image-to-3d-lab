@@ -1,0 +1,11 @@
+.DS_Store
+.venv/
+__pycache__/
+.pytest_cache/
+.python-version
+models/
+outputs/
+/vendor/
+*.glb
+*.ply
+*.splat

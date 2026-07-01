@@ -1,0 +1,22 @@
+[project]
+name = "triposplat-glb"
+version = "0.1.0"
+description = "Minimal TripoSplat image-to-GLB CLI"
+readme = "README.md"
+requires-python = ">=3.10,<3.13"
+dependencies = [
+    "huggingface-hub>=0.24",
+    "numpy>=1.26",
+    "pillow>=10.0",
+    "safetensors>=0.4",
+    "scipy>=1.11",
+    "torch>=2.4",
+    "torchvision>=0.19",
+    "tqdm>=4.66",
+    "trimesh>=4.4",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=8.2",
+]
